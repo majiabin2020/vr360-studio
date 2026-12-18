@@ -1,0 +1,245 @@
+:root {
+      --primary: #2C6BED;
+      --primary-dark: #1f56cc;
+      --bg: #f5f7fb;
+      --surface: #ffffff;
+      --text: #1c2434;
+      --muted: #5b667a;
+      --line: #e4eaf5;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      height: 100%;
+      margin: 0;
+    }
+
+    body {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+        "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* 顶部标题栏 */
+    .topbar {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 15px 26px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .topbar .mark {
+      flex: 0 0 auto;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--primary);
+      box-shadow: 0 0 0 5px rgba(44, 107, 237, 0.14);
+    }
+
+    .topbar h1 {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      line-height: 1.4;
+      color: var(--text);
+    }
+
+    /* 全景查看区 */
+    .stage {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      padding: 16px 24px 8px;
+    }
+
+    .viewer-wrap {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 0;
+      border-radius: 16px;
+      overflow: hidden;
+      background: #e9edf5;
+      box-shadow: 0 12px 32px rgba(31, 58, 120, 0.10), 0 0 0 1px rgba(44, 107, 237, 0.10);
+    }
+
+    #panorama {
+      width: 100%;
+      height: 100%;
+    }
+
+    /* 自定义讲解圆点（挂在 Pannellum 热区元素上） */
+    .guide-dot {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: var(--primary);
+      border: 3px solid #ffffff;
+      box-shadow: 0 4px 12px rgba(15, 35, 90, 0.35);
+      cursor: pointer;
+      transition: background 0.18s ease, box-shadow 0.18s ease;
+    }
+
+    .guide-dot::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 7px;
+      height: 7px;
+      margin: -3.5px 0 0 -3.5px;
+      border-radius: 50%;
+      background: #ffffff;
+    }
+
+    .guide-dot::before {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 24px;
+      height: 24px;
+      margin: -12px 0 0 -12px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 255, 255, 0.85);
+      box-shadow: 0 0 0 2px rgba(44, 107, 237, 0.35);
+      animation: dotPulse 2.4s ease-out infinite;
+      pointer-events: none;
+    }
+
+    .guide-dot:hover {
+      background: var(--primary-dark);
+      box-shadow: 0 6px 18px rgba(15, 35, 90, 0.45);
+    }
+
+    @keyframes dotPulse {
+      0%   { opacity: 0.9; width: 24px; height: 24px; margin: -12px 0 0 -12px; }
+      100% { opacity: 0;   width: 54px; height: 54px; margin: -27px 0 0 -27px; }
+    }
+
+    /* 讲解卡片 */
+    .info-card {
+      position: absolute;
+      left: 22px;
+      bottom: 22px;
+      z-index: 20;
+      width: min(340px, calc(100% - 44px));
+      padding: 18px 20px 18px;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.94);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1px solid rgba(44, 107, 237, 0.16);
+      border-left: 4px solid var(--primary);
+      box-shadow: 0 14px 36px rgba(24, 45, 100, 0.18);
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition: opacity 0.22s ease, visibility 0.22s ease;
+    }
+
+    .info-card.open {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+    }
+
+    .info-card .card-eyebrow {
+      display: inline-block;
+      margin-bottom: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      color: var(--primary);
+    }
+
+    .info-card h2 {
+      margin: 0 0 8px;
+      padding-right: 26px;
+      font-size: 17px;
+      font-weight: 600;
+      line-height: 1.45;
+      color: var(--text);
+    }
+
+    .info-card p {
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.75;
+      color: var(--muted);
+    }
+
+    .info-card .card-close {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      width: 28px;
+      height: 28px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 0;
+      border-radius: 50%;
+      background: transparent;
+      color: #8a96ad;
+      font-size: 20px;
+      line-height: 1;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .info-card .card-close:hover {
+      background: rgba(44, 107, 237, 0.10);
+      color: var(--primary);
+    }
+
+    /* 底部操作提示 */
+    .tipbar {
+      flex: 0 0 auto;
+      display: flex;
+      justify-content: center;
+      padding: 10px 24px 18px;
+    }
+
+    .tip {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      margin: 0;
+      padding: 8px 20px;
+      font-size: 14px;
+      line-height: 1.5;
+      color: var(--muted);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 999px;
+    }
+
+    .tip .tip-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--primary);
+      flex: 0 0 auto;
+    }
+
+    @media (max-width: 640px) {
+      .topbar { padding: 13px 16px; }
+      .topbar h1 { font-size: 16px; }
+      .stage { padding: 10px 12px 6px; }
+      .viewer-wrap { border-radius: 12px; }
+      .info-card { left: 12px; bottom: 12px; width: calc(100% - 24px); }
+      .tipbar { padding: 8px 12px 14px; }
+      .tip { font-size: 13px; padding: 7px 16px; }
+    }
