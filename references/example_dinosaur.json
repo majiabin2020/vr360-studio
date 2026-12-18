@@ -1,7 +1,7 @@
 {
   "strip": {"cut0": 594, "cut1": 3952},
   "rectify": {"enabled": true, "seam_top": -15.0, "seam_bot": 14.0},
-  "periodic": {"blend_w": 6, "tone": true, "residual_shifts": [0, -0.5, -1.0, -3.0, -1.0, 1.0, 2.5, 0, 0]},
+  "periodic": {"tone": true, "align": true, "refine": true},
   "caps": {"KU": 1.5, "KD": 1.56, "UP": [33.0, 36.0], "DN": [34.0, 38.0]},
   "out": {"w": 4096, "h": 2048}
 }

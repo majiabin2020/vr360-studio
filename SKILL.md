@@ -90,11 +90,16 @@ python3 <S>/scripts/pano.py views --equirect <E>/work/equirect.png \
 python3 <S>/scripts/pano.py views --equirect <E>/work/equirect.png --outdir <E>/work/qa \
     --view "<seam_yaw>,5,110,seam" --view "<seam_yaw>,55,90,seam_up" --view "<seam_yaw>,-45,90,seam_dn"
 ```
-`compose` 输出一行 JSON：`drift_top/drift_bot`（拉直幅度）、`seam_yaw`（接缝方位，填进上面命令）、
-`cap_valid`、`gain_up/gain_dn`。然后**逐张看图**，对着 `references/qa.md` §二 的 5 条判据过关：
+`compose` 输出一行 JSON：`drift_top/drift_bot`（拉直幅度）、`seam_before`（对齐前接缝棱边高差）、
+`align`（自动对齐拟合量）、`seam_check`（成品接缝棱边高差 中位/最大）、`seam_yaw`（接缝方位，填进上面命令）、
+`cap_valid`、`gain_up/gain_dn`。**接缝纵向对齐由程序自动完成**（裁切后测边缘图互相关 + 实测水平棱边精修，
+再做全高色调匹配和低频宽带融合），不需要手填残差表；判据看 `seam_check` 中位 ≤1px、最大 ≤2–3px。
+然后**逐张看图**，对着 `references/qa.md` §二 的 5 条判据过关：
 水平线直、穹顶同心正圆、接缝三视角无痕、地面花纹不压墙脚、主体在正中。
 不过关按 `references/qa.md` §四 故障表处理：先量（输出数值/视角图）再改参数，**不许靠猜**。
 几何（拉直/裁切）没对之前，不要动色调和羽化——顺序错了只会白花时间。
+若 `seam_check` 最大高差仍 >3px，多半是两侧内容结构对不上（切线切到同一开间的不同相位/带结构的列），
+用 `crops` 换到同一相位素墙重跑 compose（零积分），不要指望后期色调掩盖。
 
 默认参数（KU 1.5 / KD 1.56 / UP 33–36 / DN 34–38）适用于圆形内景；天顶是天/树冠等户外
 场景时按 params.md §4 微调。改这些参数不花积分，放心迭代到过检。
@@ -156,6 +161,7 @@ python3 <S>/scripts/pano.py html --image <E>/work/equirect.jpg --config <E>/work
 1. **先量后修**：任何“看着不对”先跑 `analyze/compose/views` 拿数字和视角图，再改参数；几何没对齐前不调色、不羽化。
 2. **接缝只允许落在素面**（素墙/素地面/素天花），不在柱、门、柜、文字、主角上。
 3. **拉直不能省**：AI 长卷必有桶形畸变（顶部可弯 100px 量级），靠调色和羽化永远盖不住；只要 `drift ≥ 6px` 就必须拉直。
+   **拉直之后还有中段残差要测**：`make_periodic` 的自动接缝对齐（`align=true` + `refine=true`）必须开着；交付前看 `seam_check` 中位 ≤1px、最大 ≤2–3px，否则换切口或查 `seam_top/bot`，不许只靠肉眼说“看不出来”。
 4. **天顶外圈只许素线脚**、**天底外圈要素净**；天底花纹不能压到墙脚（`KD ≈ 1.34 / r_花纹边`）。
 5. **不编造画面**：讲解词、标题只写画面里确实存在的东西；不写品牌、不写“扫码”等不存在的元素。
 6. **每张成品必须过 QA**：合成数值 + 必看视角（含接缝三视角）+ 浏览器实测，三样齐才交付；没看过的角度不许说“没问题”。

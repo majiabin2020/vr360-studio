@@ -8,6 +8,7 @@
 | `seam_yaw` | 记下来，后面看接缝用 | — |
 | `cap_valid` | `top_from ≤ UP[0]`，`bot_from ≤ DN[0]` | 相连则把 UP/DN 下界或 KU/KD 调大 |
 | `gain_up` / `gain_dn` | 每通道 0.8–1.8 之间 | 超过说明图与长卷色调差太多，检查是否拿错参考图；或重抽 |
+| `seam_before` → `seam_check` | 自动对齐后棱边高差中位 ≤1px、最大 ≤2px（3px 以内可接受） | 先确认 `periodic.align=true`、`rectify.enabled=true`；仍 >3px 多为裁切线落在结构/不同开间上（两侧内容本就对不上），回 `crops` 换切口 |
 
 ## 二、必看视角（`pano.py views --preset` 的 10 张 + 2 张接缝 + 1 张主角）
 
@@ -44,9 +45,9 @@ node check.cjs   # 打开 file://…html → 等 8s → 截图
 | 现象 | 根因 | 处理 |
 |---|---|---|
 | 接缝处一根竖线、门/柜/柱被切开 | 裁切线落在有结构的东西上，两侧接不上 | `crops` 重看，把 cut0/cut1 移到素墙中间 |
-| 接缝上下线脚错位几十像素 | 长卷没拉直，或 seam_top/bot 目标不对 | 确认 `rectify.enabled=true`；按 params.md §2 调 seam_top/bot |
-| 接缝中段只差 1–3px（柱上/门楣处） | 拉直后的非线性残差 | 可填 `residual_shifts`，或接受（通常看不出） |
-| 接缝色差（左偏黄右偏白） | 首尾墙带色调漂移 | 确认 `periodic.tone=true`；仍明显则重抽长卷 |
+| 接缝上下线脚错位几十像素（画面中段腰线/柱础台阶） | 长卷未拉直；或拉直后高度方向的非线性残差（顶底对齐了、中段没对齐） | 确认 `rectify.enabled=true`，且 `periodic.align=true`（自动测边缘图并精修）；看 `compose` JSON 的 `seam_before` → `seam_check` 是否从 7–10px 降到 ≤2px |
+| 接缝处一条虚化竖带、两侧亮度/色温渐变不同 | 只做了窄羽化，没做全高色调匹配或宽带低频融合 | 确认 `periodic.tone=true`、`low_blend_w=60`、`low_sigma=8`；若两侧本身是完全不同开间（柱子间距/灯位都不同），换切口重合成（不花积分） |
+| 接缝最大高差 >3px（`seam_check.max_abs`） | 两侧内容结构不对应（切线切到立柱/玻璃柜/门洞，或正好切在重复开间的不同相位） | 用 `crops` 看首尾段，把 cut0/cut1 移到同一素墙相位；必要时微调 `seam_top/seam_bot` 后重跑 compose |
 | 仰视穹顶有“双柱/双圈/残影” | 天顶图外圈带柱头、拱门 | 按 prompts.md §2 重画天顶（外圈只要素线脚） |
 | 天顶和墙面交界一圈发虚、像贴了张圆片 | 融合带太宽或位置太高 | 把 UP 改到 [34,37]，KU 1.5；检查外圈是否素线脚 |
 | 地面拼花像浮在地板上、压住柱础/门槛 | KD 太大，外圈花纹铺到墙脚 | 按 `φ=atan(K·r)` 收小 KD（1.4–1.56），DN 取 [34,38] |

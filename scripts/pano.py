@@ -23,7 +23,7 @@ import sys
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import gaussian_filter1d
+from scipy.ndimage import gaussian_filter1d, gaussian_filter
 
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(SKILL_DIR, "assets")
@@ -31,7 +31,8 @@ ASSETS = os.path.join(SKILL_DIR, "assets")
 DEFAULTS = {
     "strip": {"cut0": None, "cut1": None},
     "rectify": {"enabled": True, "seam_top": None, "seam_bot": None, "min_amp": 6.0},
-    "periodic": {"blend_w": None, "tone": True, "residual_shifts": None},
+    "periodic": {"blend_w": None, "tone": True, "align": True, "align_iters": 2, "refine": True,
+                 "refine_max": 2.5, "low_blend_w": 60, "low_sigma": 8.0, "residual_shifts": None},
     "caps": {"KU": 1.5, "KD": 1.56, "UP": [33.0, 36.0], "DN": [34.0, 38.0]},
     "out": {"w": 4096, "h": 2048},
 }
@@ -211,11 +212,164 @@ def _seam_row_shift(L, cut0, cut1, yc, bw, maxs):
     return _block_shift(L, cut0, cut1 - cut0, y0, y1, bw, maxs)
 
 
-def make_periodic(S, cut0, cut1, cfg):
+def _edge_pair_residual(P, bw=40, min_grad=3.0, search=12):
+    """比较接缝两侧（尾端末端列带 vs 首端起始列带）的水平棱边行位置。
+    返回 (ys, dy, w)：dy = y_tail - y_head（>0 表示尾端棱边更低、需把尾端上移）。"""
+    from scipy.signal import find_peaks
+    H, PW, _ = P.shape
+    L = gaussian_filter1d(P.mean(2), 1.0, axis=0)
+    bw = int(min(bw, max(8, PW // 8)))
+    A = np.median(L[:, PW - 4 - bw:PW - 4], axis=1)   # 接缝左侧（尾端）
+    B = np.median(L[:, 4:4 + bw], axis=1)             # 接缝右侧（首端）
+    gA = gaussian_filter1d(np.gradient(gaussian_filter1d(A, 1.5)), 2.0)
+    gB = gaussian_filter1d(np.gradient(gaussian_filter1d(B, 1.5)), 2.0)
+    pkA, _ = find_peaks(np.abs(gA), height=min_grad, distance=8)
+    pkB, _ = find_peaks(np.abs(gB), height=min_grad, distance=8)
+    ys, dys, ws = [], [], []
+    for ya in pkA:
+        cand = [yb for yb in pkB if abs(yb - ya) <= search and np.sign(gB[yb]) == np.sign(gA[ya])]
+        if not cand:
+            continue
+        yb = min(cand, key=lambda v: abs(v - ya))
+        ys.append(ya); dys.append(float(ya - yb)); ws.append(float(min(abs(gA[ya]), abs(gB[yb]))))
+    return np.array(ys, float), np.array(dys, float), np.array(ws, float)
+
+
+def _edge_ncc_warp(P, max_shift=24, report=None):
+    """用边缘图归一化相关找使「尾端棱边对齐首端」的平滑纵向位移 s(t)=a+b*t+c*t^2。
+    尾端按 y+s(y) 采样（s>0 内容上移）。返回 (coef, info)。"""
+    H, PW, _ = P.shape
+    L = gaussian_filter1d(P.mean(2), 1.5, axis=0)
+    bw = max(24, int(round(80 * PW / 3358.0)))
+    T = L[:, PW - 8 - bw:PW - 8]
+    B = L[:, 8:8 + bw]
+    ET = np.gradient(gaussian_filter1d(T, 1.0, axis=0), axis=0)
+    EB = np.gradient(gaussian_filter1d(B, 1.0, axis=0), axis=0)
+    ys = np.arange(H, dtype=np.float32)
+    t = ys / max(H - 1.0, 1.0)
+    X = np.broadcast_to(np.arange(bw)[None, :], (H, bw))
+    eb0 = EB - EB.mean()
+    den_eb = float(np.linalg.norm(eb0)) + 1e-9
+
+    def ncc_of(coef):
+        s = coef[0] + coef[1] * t + coef[2] * t * t
+        yy = np.clip(ys[:, None] + s[:, None], 0, H - 1.001)
+        y0 = np.floor(yy).astype(np.int32)
+        fy = yy - y0
+        y1 = np.minimum(y0 + 1, H - 1)
+        Wt = ET[y0, X] * (1 - fy) + ET[y1, X] * fy
+        a = Wt - Wt.mean()
+        return float((a * eb0).sum() / (float(np.linalg.norm(a)) * den_eb + 1e-9))
+
+    best_sc, best_c = -9.0, (0.0, 0.0, 0.0)
+    for a in range(-max_shift, max_shift + 1, 2):
+        for b in range(-max_shift // 2, max_shift // 2 + 1, 4):
+            sc = ncc_of((a, b, 0.0))
+            if sc > best_sc:
+                best_sc, best_c = sc, (float(a), float(b), 0.0)
+    c = list(best_c)
+    for steps in [(2, 2, 4), (1, 1, 2)]:
+        improved, guard = True, 0
+        while improved and guard < 14:
+            improved, guard = False, guard + 1
+            for i in range(3):
+                for d in (-steps[i], steps[i]):
+                    cc = c[:]; cc[i] += d
+                    sc = ncc_of(cc)
+                    if sc > best_sc + 1e-6:
+                        best_sc, c, improved = sc, cc, True
+    info = {"ncc": round(best_sc, 3), "s_top": round(c[0], 1),
+            "s_mid": round(c[0] + 0.5 * c[1] + 0.25 * c[2], 1),
+            "s_bot": round(c[0] + c[1] + c[2], 1)}
+    if report is not None:
+        report.update(info)
+    return c, info
+
+
+def _warp_tail_rows(P, s_vals, cols_ramp, ys):
+    """按行位移 s(y)*ramp(col) 采样（s>0 内容上移）。"""
+    H, PW, _ = P.shape
+    yy = np.clip(ys[:, None] + s_vals[:, None] * cols_ramp, 0, H - 1.001)
+    y0 = np.floor(yy).astype(np.int32)
+    fy = (yy - y0)[..., None]
+    y1 = np.minimum(y0 + 1, H - 1)
+    X = np.broadcast_to(np.arange(PW)[None, :], (H, PW))
+    return P[y0, X, :] * (1 - fy) + P[y1, X, :] * fy
+
+
+def _seam_align(P, cfg, sc, report=None):
+    """接缝两侧纵向自动对齐：粗对齐（边缘图 NCC，二次多项式，最多 N 轮）+ 精修（实测棱边对，核平滑，有界）。"""
+    H, PW, _ = P.shape
+    ys = np.arange(H, dtype=np.float32)
+    ramp_w = max(120, int(round(500 * sc)))
+    cr = np.clip((np.arange(PW, dtype=np.float32) - (PW - ramp_w)) / float(ramp_w), 0, 1)
+    cols_ramp = (cr * cr * (3 - 2 * cr))[None, :]
+    info_all = {"coarse": [], "refine": None}
+
+    for it in range(int(cfg.get("align_iters", 2))):
+        c, info = _edge_ncc_warp(P, int(cfg.get("max_shift", 24)))
+        info_all["coarse"].append(info)
+        t = ys / max(H - 1.0, 1.0)
+        s = c[0] + c[1] * t + c[2] * t * t
+        P = _warp_tail_rows(P, s, cols_ramp, ys)
+        if abs(c[0]) < 0.4 and abs(c[1]) < 0.4 and abs(c[2]) < 0.4:
+            break
+
+    if cfg.get("refine", True):
+        ye, dy, wt = _edge_pair_residual(P)
+        if len(ye) >= 5:
+            rms0 = float(np.sqrt((wt * dy * dy).sum() / max(wt.sum(), 1e-9)))
+            if rms0 > 0.7:
+                t = ye / max(H - 1.0, 1.0)
+                ts = np.linspace(0.0, 1.0, 17)
+                vals = []
+                for x in ts:
+                    w = wt * np.exp(-0.5 * ((t - x) / 0.18) ** 2)
+                    vals.append(float((w * dy).sum() / (w.sum() + 1e-9)))
+                vals = gaussian_filter1d(np.array(vals, dtype=np.float32), 1.0, mode="nearest")
+                cap = float(cfg.get("refine_max", 2.5))
+                vals = np.clip(vals, -cap, cap)
+                corr = np.interp(ys / max(H - 1.0, 1.0), ts, vals).astype(np.float32)
+                P = _warp_tail_rows(P, corr, cols_ramp, ys)
+                ye2, dy2, wt2 = _edge_pair_residual(P)
+                rms1 = float(np.sqrt((wt2 * dy2 * dy2).sum() / max(wt2.sum(), 1e-9))) if len(ye2) else 0.0
+                info_all["refine"] = {"pairs": int(len(ye)), "rms_before": round(rms0, 2),
+                                      "rms_after": round(rms1, 2), "max_corr": round(float(cap), 1)}
+    if report is not None:
+        report["align"] = info_all
+    return P
+
+
+def _fold_blend(P, w, sc, low_w, low_sig):
+    """接缝融合：低频带用宽过渡（low_w 列），细节用窄过渡（w 列），消除亮度/色温接缝同时不糊细节。"""
+    H, PW, _ = P.shape
+    Wlow = int(round(low_w * sc))
+    if Wlow >= 8 and Wlow * 2 < PW:
+        Wlow = min(Wlow, PW // 2)
+        sig = float(low_sig) * sc
+        lowP = gaussian_filter(P, sigma=(sig, sig, 0), mode="nearest")
+        highP = P - lowP
+        A_low = lowP[:, PW - Wlow:]; B_low = lowP[:, :Wlow]
+        A_hi = highP[:, PW - Wlow:]; B_hi = highP[:, :Wlow]
+        tw = np.arange(Wlow, dtype=np.float32) / max(Wlow - 1, 1)
+        tw = (tw * tw * (3 - 2 * tw))[None, :, None]
+        th = np.clip((np.arange(Wlow, dtype=np.float32) + 0.5) / max(w, 1), 0, 1)
+        th = (th * th * (3 - 2 * th))[None, :, None]
+        P[:, :Wlow] = A_low * (1 - tw) + B_low * tw + A_hi * (1 - th) + B_hi * th
+    if w >= 2:
+        t = (np.arange(w, dtype=np.float32) + 0.5) / w
+        t = (t * t * (3 - 2 * t))[None, :, None]
+        Aa = P[:, PW - w:PW, :].copy(); Bb = P[:, :w, :].copy()
+        P[:, :w, :] = Aa * (1 - t) + Bb * t
+    return P
+
+
+def make_periodic(S, cut0, cut1, cfg, report=None):
     """保留 S[cut0:cut1] 作为 360° 周期条带：
-    (1) 墙带首尾色调匹配（尾部向首部靠拢，逐行段平移 RGB 均值）；
-    (2) 首尾几何残差行对齐（可选）；
-    (3) 首端 w 列环形交叉淡化。
+    (0) 接缝两侧纵向自动对齐（先测后修：边缘图 NCC 粗对齐 + 实测水平棱边精修，有界）；
+    (1) 全高首尾色调匹配（尾部向首部靠拢，逐行段平移 RGB 均值）；
+    (2) 首尾折叠融合：低频宽带过渡 + 细节窄带交叉淡化；
+    (3) 兼容旧参数 residual_shifts（仅 align=False 时生效）。
     返回 P, c0, PW。"""
     P = S[:, cut0:cut1].copy().astype(np.float32)
     H, PW, _ = P.shape
@@ -223,36 +377,45 @@ def make_periodic(S, cut0, cut1, cfg):
     sc = PW / 3358.0
     w = cfg.get("blend_w")
     if w is None:
-        w = max(4, int(round(6 * sc)))
+        w = max(4, int(round(8 * sc)))
     w = int(w)
+    if w % 2 == 1:
+        w += 1  # 偶数宽度让接缝落在两像素之间，避免单列奇偶偏差
+    subtotal = {}
+
+    align_on = bool(cfg.get("align", True))
+    if align_on:
+        ye, dy, wt = _edge_pair_residual(P)
+        if len(ye) >= 3:
+            subtotal["seam_before"] = {"pairs": int(len(ye)),
+                                       "med_abs": round(float(np.median(np.abs(dy))), 2),
+                                       "max_abs": round(float(np.abs(dy).max()), 2)}
+        P = _seam_align(P, cfg, sc, report)
 
     xramp = np.clip((np.arange(PW, dtype=np.float32) - (PW - 1 - 650 * sc)) / (650 * sc), 0, 1)
     xramp = (xramp * xramp * (3 - 2 * xramp))[None, :]
     if cfg.get("tone", True):
-        # 头带与尾带（各取内侧 42*sc 列的均值）逐行比较，尾部向首部靠拢
+        # 头带与尾带（各取内侧 42*sc 列的均值）逐行比较，尾部向首部靠拢（全高 0..H）
         bw_t = max(8, int(round(42 * sc)))
         t0 = max(2, int(round(PW - 8 * sc))); t1 = max(t0 + 2, int(round(PW - 2 * sc)))
         Ah = P[:, 2:2 + bw_t].mean(axis=1)
         Bt = P[:, t0:t1].mean(axis=1)
         step = max(12, int(round(36 * sc)))
-        r0 = int(round(140 / 1024.0 * H)); r1 = int(round(430 / 1024.0 * H))
+        r0 = int(round(8 / 1024.0 * H)); r1 = int(round((1024 - 8) / 1024.0 * H))
         ctrs = np.arange(r0 + step // 2, r1, step, dtype=np.float32)
         dl = []
         for c in ctrs:
-            y0 = max(r0, int(c - step // 2)); y1 = min(r1 - 6, int(c + step // 2))
+            y0 = max(r0, int(c - step // 2)); y1 = min(r1, int(c + step // 2))
             dl.append(Ah[y0:y1].mean(axis=0) - Bt[y0:y1].mean(axis=0))
-        dl = gaussian_filter1d(np.array(dl), 0.8, axis=0)
+        dl = gaussian_filter1d(np.array(dl), 1.2, axis=0)
         delta_y = np.stack([np.interp(ys, ctrs, dl[:, k]) for k in range(3)], axis=1)
-        my = np.clip((r1 - ys) / 25.0, 0, 1)
-        my = my * my * (3 - 2 * my)
-        delta_y = gaussian_filter1d(delta_y, 6.0, axis=0) * my[:, None]
+        delta_y = gaussian_filter1d(delta_y, 10.0, axis=0)
         P = P + delta_y[:, None, :] * xramp[:, :, None]
-        log("色调匹配 delta @0.2/0.32/0.39H:", np.round(delta_y[int(0.2 * H)], 1),
-            np.round(delta_y[int(0.32 * H)], 1), np.round(delta_y[int(0.39 * H)], 1))
+        subtotal["tone_delta"] = [np.round(delta_y[int(f * (H - 1))], 1).tolist() for f in (0.12, 0.25, 0.5, 0.75)]
 
     rs = cfg.get("residual_shifts", None)
-    if rs is not None and len(rs) > 0:
-        # rs: 按行高比例列出若干控制行的残差位移(px)；自动模式为 None（不做）
+    if (not align_on) and rs is not None and len(rs) > 0:
+        # 旧参数兼容：按行高比例列出 9 个控制行的残差位移(px)
         ctry = np.array([0, 150, 230, 325, 450, 600, 745, 850, 1024], dtype=np.float32) * (H / 1024.0)
         shifts = np.array(rs, dtype=np.float32)
         if len(shifts) != len(ctry):
@@ -264,12 +427,18 @@ def make_periodic(S, cut0, cut1, cfg):
         X = np.broadcast_to(np.arange(PW)[None, :], (H, PW))
         P = P[y0, X, :] * (1 - fy) + P[y1, X, :] * fy
 
-    # 首端 w 列环形交叉淡化（左邻尾部 w 列 -> 首端 w 列）
-    if w >= 2:
-        t = (np.arange(w, dtype=np.float32) + 0.5) / w
-        t = (t * t * (3 - 2 * t))[None, :, None]
-        Aa = P[:, PW - w:PW, :].copy(); Bb = P[:, :w, :].copy()
-        P[:, :w, :] = Aa * (1 - t) + Bb * t
+    P = _fold_blend(P, w, sc, float(cfg.get("low_blend_w", 60)), float(cfg.get("low_sigma", 8.0)))
+
+    # 成品接缝核验：强水平棱边高差
+    ye, dy, wt = _edge_pair_residual(P)
+    if len(ye):
+        subtotal["seam_check"] = {"pairs": int(len(ye)),
+                                  "med_abs": round(float(np.median(np.abs(dy))), 2),
+                                  "max_abs": round(float(np.abs(dy).max()), 2)}
+        log("接缝对齐: 配对强棱边 %d 条, 高差中位 %.1fpx, 最大 %.1fpx"
+            % (len(ye), float(np.median(np.abs(dy))), float(np.abs(dy).max())))
+    if report is not None:
+        report.update(subtotal)
     c0 = int((2048 - cut0) % PW)
     return np.clip(P, 0, 255), c0, PW
 
@@ -289,7 +458,7 @@ def compose_equirect(strip, up, dn, cut0, cut1, cfg, do_rectify=True, report=Non
         strip, _, _, rinfo = rectify_strip(strip, cut0, cut1, cfg["rectify"], report)
     else:
         rinfo = {"applied": False}
-    P, c0, PW = make_periodic(strip, cut0, cut1, cfg["periodic"])
+    P, c0, PW = make_periodic(strip, cut0, cut1, cfg["periodic"], report=report)
     fP = PW / (2 * math.pi)
     CU, CD = cfg["caps"]["KU"], cfg["caps"]["KD"]
     UP0, UP1 = cfg["caps"]["UP"]; DN0, DN1 = cfg["caps"]["DN"]
